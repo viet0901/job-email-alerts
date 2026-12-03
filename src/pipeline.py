@@ -5,6 +5,7 @@ from __future__ import annotations
 from src.dedupe import dedupe_jobs, is_priority_ds, job_fingerprint
 from src.emailer import build_digest, dry_run_print, send_digest
 from src.filters.company import is_allowed_company, passes_company_filter
+from src.filters.goldman import is_goldman_analyst_role
 from src.filters.freshness import is_fresh_job
 from src.filters.location import is_us_job
 from src.filters.newgrad import is_new_grad_job
@@ -457,10 +458,19 @@ def process_batch(
             continue
 
         if max_job_age_minutes > 0:
+            fresh_kwargs_job = dict(fresh_kwargs)
+            # Goldman analyst class stays open for weeks. Keep a 21-day window
+            # for those roles so the current US analyst postings are not dropped
+            # by the 7-day window used for every other company.
+            if is_goldman_analyst_role(job):
+                fresh_kwargs_job["max_age_minutes"] = max(
+                    float(fresh_kwargs.get("max_age_minutes") or 0),
+                    21 * 24 * 60,
+                )
             fresh = is_fresh_job(
                 job,
                 first_seen_at=_fresh_first_seen(job.id),
-                **fresh_kwargs,
+                **fresh_kwargs_job,
             )
             if not fresh.accept:
                 stats["freshness_reject"] += 1
@@ -504,7 +514,8 @@ def process_batch(
 
         used_scores = score_state["used"] if score_state is not None else stats["scored"]
         is_ds_priority = is_priority_ds(job, companies, title_verdict.family)
-        if used_scores >= max_score and not force_rescore and not is_ds_priority:
+        is_gs_analyst = is_goldman_analyst_role(job)
+        if used_scores >= max_score and not force_rescore and not is_ds_priority and not is_gs_analyst:
             stats["score_capped"] += 1
             continue
 
@@ -535,9 +546,14 @@ def process_batch(
         effective_threshold = threshold if score.used_llm else min(threshold, 0.70)
         if is_ds_priority:
             effective_threshold = min(effective_threshold, 0.55)
+        if is_gs_analyst:
+            effective_threshold = 0.0
         if score.overall < effective_threshold:
             continue
 
+        if send_priority_now and is_gs_analyst:
+            _send_now(job, score, label="GOLDMAN ANALYST")
+            continue
         if send_priority_now and is_ds_priority:
             _send_now(job, score, label="PRIORITY DS")
             continue

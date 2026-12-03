@@ -46,6 +46,7 @@ sources:
       - amazon
       - netflix
       - microsoft
+      - goldman
 
   linkedin:
     enabled: true  # guest scrape (no login); 3-layer repost & non-new-grad filter

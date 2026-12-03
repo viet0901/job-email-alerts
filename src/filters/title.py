@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from src.filters.goldman import is_goldman_analyst_role
 from src.filters.internship import allows_internship
 from src.models import Job
 
@@ -140,6 +141,11 @@ _SWE_RE = re.compile(
 
 def classify_title(job: Job, title_families: dict[str, Any]) -> TitleVerdict:
     title = _normalize(job.title)
+
+    # Goldman Analyst is the entry title, including divisions that are not
+    # data-science titles (markets, engineering, operations, wealth).
+    if is_goldman_analyst_role(job):
+        return TitleVerdict(status="match", family="goldman_analyst", matched_term="analyst")
 
     intern_v = allows_internship(job)
     if not intern_v.accept:

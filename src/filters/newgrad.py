@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from src.filters.goldman import is_goldman_analyst_role
 from src.filters.internship import allows_internship
 from src.models import Job
 
@@ -421,6 +422,11 @@ def is_new_grad_job(
     # 3. Hard reject 2+ years of experience — never overridden by "Bachelor's" or "Graduate"
     if experienced:
         return NewGradVerdict(False, "years_experience")
+
+    # Goldman posts the entry class as "Analyst" with no "new grad" in the title.
+    # 2+ years and senior titles are already rejected above.
+    if is_goldman_analyst_role(job):
+        return NewGradVerdict(True, "goldman_analyst")
 
     # 4. Big/known employers: allow bare "Data Scientist" / "Data Analyst" / "AI Engineer"
     # title matches ONLY when we actually have JD text and it has 0 experience & no grad-only restriction.

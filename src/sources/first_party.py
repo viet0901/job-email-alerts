@@ -343,6 +343,117 @@ def _microsoft_job(item: dict[str, Any]) -> Job | None:
     )
 
 
+_GS_SEARCH = (
+    "https://hdpc.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/"
+    "recruitingCEJobRequisitions"
+)
+_GS_DETAIL = (
+    "https://hdpc.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/"
+    "recruitingCEJobRequisitionDetails"
+)
+# United States facet on the Goldman careers site (higher.gs.com).
+_GS_US_LOCATION_ID = "300000000229164"
+_GS_SITE = "CX_2"
+
+
+def fetch_goldman_jobs(
+    *,
+    limit: int = 40,
+    timeout: int = 25,
+) -> list[Job]:
+    """US Analyst roles from Goldman Sachs' own careers site.
+
+    Analyst is the entry-level class. Senior Analyst, VP, and Director
+    titles are left out here; the shared filters still drop clearance,
+    no-sponsorship language, and 2+ years of experience.
+    """
+    from src.filters.goldman import is_goldman_analyst_role
+
+    session = _session()
+    finder = (
+        f"findReqs;siteNumber={_GS_SITE},limit={limit},keyword=Analyst,"
+        f"selectedLocationsFacet={_GS_US_LOCATION_ID},sortBy=POSTING_DATES_DESC"
+    )
+    resp = session.get(
+        _GS_SEARCH,
+        params={
+            "onlyData": "true",
+            "expand": "requisitionList",
+            "finder": finder,
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    items = (resp.json() or {}).get("items") or []
+    listings = (items[0].get("requisitionList") if items else None) or []
+
+    candidates: list[dict[str, Any]] = []
+    for item in listings:
+        title = str(item.get("Title") or "").strip()
+        raw_id = str(item.get("Id") or "").strip()
+        if not title or not raw_id:
+            continue
+        country = str(item.get("PrimaryLocationCountry") or "").strip().upper()
+        if country and country not in {"US", "USA"}:
+            continue
+        probe = Job(id=f"gs:{raw_id}", title=title, company="Goldman Sachs")
+        if not is_goldman_analyst_role(probe):
+            continue
+        candidates.append(item)
+
+    def _detail(item: dict[str, Any]) -> Job | None:
+        raw_id = str(item.get("Id") or "").strip()
+        title = str(item.get("Title") or "").strip()
+        try:
+            detail_resp = session.get(
+                _GS_DETAIL,
+                params={
+                    "onlyData": "true",
+                    "expand": "all",
+                    "finder": f"ById;Id={raw_id},siteNumber={_GS_SITE}",
+                },
+                timeout=timeout,
+            )
+            detail_resp.raise_for_status()
+            details = (detail_resp.json() or {}).get("items") or []
+            detail = details[0] if details else {}
+        except Exception:  # noqa: BLE001
+            detail = {}
+        desc = _strip_html(
+            str(detail.get("ExternalDescriptionStr") or item.get("ShortDescriptionStr") or "")
+        )
+        if len(desc) > 10000:
+            desc = desc[:10000] + "…"
+        location = str(item.get("PrimaryLocation") or "").strip()
+        if location and "united states" not in location.lower():
+            location = f"{location}, United States"
+        elif not location:
+            location = "United States"
+        posted = _iso_ms(item.get("PostedDate") or detail.get("PostedDate"))
+        return Job(
+            id=f"gs:{raw_id}",
+            title=title,
+            company="Goldman Sachs",
+            location=location,
+            apply_url=f"https://higher.gs.com/roles/{raw_id}",
+            qualifications=desc,
+            source="goldman",
+            posted_date_ms=posted,
+            updated_date_ms=posted,
+            raw={"requisition_id": raw_id, "posted_date": item.get("PostedDate")},
+        )
+
+    out: list[Job] = []
+    if not candidates:
+        return out
+    workers = min(6, len(candidates))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for job in pool.map(_detail, candidates):
+            if job is not None:
+                out.append(job)
+    return out
+
+
 def fetch_all_first_party(cfg: dict[str, Any] | None) -> list[Job]:
     """Pull Amazon / Netflix / Microsoft career sites when enabled."""
     cfg = cfg or {}
@@ -370,8 +481,12 @@ def fetch_all_first_party(cfg: dict[str, Any] | None) -> list[Job]:
             "microsoft",
             lambda: fetch_microsoft_jobs(search_terms=terms, limit_per_term=limit),
         ),
+        (
+            "goldman",
+            lambda: fetch_goldman_jobs(limit=limit),
+        ),
     )
-    enabled = cfg.get("sites") or ["amazon", "netflix", "microsoft"]
+    enabled = cfg.get("sites") or ["amazon", "netflix", "microsoft", "goldman"]
     selected = [(name, fn) for name, fn in sources if name in enabled]
     if not selected:
         return []

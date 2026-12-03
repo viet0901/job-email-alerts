@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from src.filters.goldman import is_goldman_analyst_role
 from src.models import Job
 
 _TITLE_INTERN_RE = re.compile(
@@ -59,6 +60,10 @@ def is_internship_job(job: Job) -> bool:
 def allows_internship(job: Job) -> InternshipVerdict:
     if not is_internship_job(job):
         return InternshipVerdict(True, "not_internship")
+    # Goldman campus hiring is posted as Summer Analyst. That is the analyst
+    # program, not a generic internship to drop.
+    if is_goldman_analyst_role(job):
+        return InternshipVerdict(True, "goldman_analyst")
     blob = f"{job.title}\n{job.qualifications}"
     if _SPRING_2027_RE.search(blob):
         return InternshipVerdict(True, "spring_2027_intern")
